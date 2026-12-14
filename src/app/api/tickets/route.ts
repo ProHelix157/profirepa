@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { put } from "@vercel/blob";
-import { createTicket } from "@/lib/tickets";
+import { checkBotId } from "botid/server";
+import { createTicket, isBlockedTicketSender } from "@/lib/tickets";
 import { sendTicketEmails } from "@/lib/email";
 
 const MAX_FILES = 4;
@@ -18,6 +19,18 @@ const MAX_FILE_BYTES = 25 * 1024 * 1024;
 const ALLOWED_TYPES = /^(image|video)\//;
 
 export async function POST(req: Request) {
+  if (process.env.VERCEL === "1") {
+    try {
+      const verification = await checkBotId({ advancedOptions: { checkLevel: "basic" } });
+      if (verification.isBot) {
+        return NextResponse.json({ error: "We couldn't verify this submission. Refresh the page and try again, or call 570-326-3473." }, { status: 403 });
+      }
+    } catch (err) {
+      console.error("ticket bot verification failed", err);
+      return NextResponse.json({ error: "Form verification is temporarily unavailable. Please try again or call 570-326-3473." }, { status: 503 });
+    }
+  }
+
   let form: FormData;
   try {
     form = await req.formData();
@@ -64,6 +77,15 @@ export async function POST(req: Request) {
   // honeypot — bots fill every field
   if (field("company") !== "") {
     return NextResponse.json({ ok: true, ticketNumber: "PFS-000000-0000" });
+  }
+
+  try {
+    if (await isBlockedTicketSender(email, phone)) {
+      return NextResponse.json({ error: "This request couldn't be submitted online. Please call 570-326-3473 if you need help." }, { status: 403 });
+    }
+  } catch (err) {
+    console.error("ticket sender check failed", err);
+    return NextResponse.json({ error: "The form is temporarily unavailable. Please try again or call 570-326-3473." }, { status: 503 });
   }
 
   // upload attachments

@@ -51,19 +51,60 @@ export async function createTicket(input: NewTicket): Promise<Ticket> {
 export async function listTickets(status?: string): Promise<Ticket[]> {
   await ensureSchema();
   const sql = getSql();
-  if (status && status !== "all") {
-    return (await sql`SELECT * FROM tickets WHERE status = ${status} ORDER BY created_at DESC`) as Ticket[];
+  if (status === "trash") {
+    return (await sql`SELECT * FROM tickets WHERE trashed_at IS NOT NULL ORDER BY trashed_at DESC, id DESC`) as Ticket[];
   }
-  return (await sql`SELECT * FROM tickets ORDER BY created_at DESC`) as Ticket[];
+  if (status && status !== "all") {
+    return (await sql`SELECT * FROM tickets WHERE trashed_at IS NULL AND status = ${status} ORDER BY created_at DESC`) as Ticket[];
+  }
+  return (await sql`SELECT * FROM tickets WHERE trashed_at IS NULL ORDER BY created_at DESC`) as Ticket[];
+}
+
+export async function moveTicketsToTrash(ids: number[], blockSender: boolean) {
+  await ensureSchema();
+  const sql = getSql();
+  await sql`
+    UPDATE tickets
+    SET trashed_at = now(), blocked_as_spam = ${blockSender}
+    WHERE id = ANY(${ids}::integer[]) AND trashed_at IS NULL
+  `;
+}
+
+export async function restoreTickets(ids: number[]) {
+  await ensureSchema();
+  const sql = getSql();
+  await sql`
+    UPDATE tickets
+    SET trashed_at = NULL, blocked_as_spam = false
+    WHERE id = ANY(${ids}::integer[]) AND trashed_at IS NOT NULL
+  `;
+}
+
+export async function isBlockedTicketSender(email: string, phone: string) {
+  await ensureSchema();
+  const sql = getSql();
+  const normalizedEmail = email.trim().toLowerCase();
+  const digits = phone.replace(/[^0-9]/g, "").replace(/^1(?=[0-9]{10}$)/, "");
+  const nationalPhone = digits.length >= 10 && digits.length <= 15 ? digits : "";
+  const internationalPhone = nationalPhone.length === 10 ? `1${nationalPhone}` : nationalPhone;
+  const rows = await sql`
+    SELECT 1 FROM tickets
+    WHERE blocked_as_spam AND trashed_at IS NOT NULL AND (
+      (${normalizedEmail} <> '' AND lower(btrim(email)) = ${normalizedEmail}) OR
+      (${nationalPhone} <> '' AND regexp_replace(phone, '[^0-9]', '', 'g') IN (${nationalPhone}, ${internationalPhone}))
+    )
+    LIMIT 1
+  `;
+  return rows.length > 0;
 }
 
 export async function updateTicket(id: number, fields: { status?: string; notes?: string }) {
   const sql = getSql();
   if (fields.status !== undefined && fields.notes !== undefined) {
-    await sql`UPDATE tickets SET status = ${fields.status}, notes = ${fields.notes}, updated_at = now() WHERE id = ${id}`;
+    await sql`UPDATE tickets SET status = ${fields.status}, notes = ${fields.notes}, updated_at = now() WHERE id = ${id} AND trashed_at IS NULL`;
   } else if (fields.status !== undefined) {
-    await sql`UPDATE tickets SET status = ${fields.status}, updated_at = now() WHERE id = ${id}`;
+    await sql`UPDATE tickets SET status = ${fields.status}, updated_at = now() WHERE id = ${id} AND trashed_at IS NULL`;
   } else if (fields.notes !== undefined) {
-    await sql`UPDATE tickets SET notes = ${fields.notes}, updated_at = now() WHERE id = ${id}`;
+    await sql`UPDATE tickets SET notes = ${fields.notes}, updated_at = now() WHERE id = ${id} AND trashed_at IS NULL`;
   }
 }

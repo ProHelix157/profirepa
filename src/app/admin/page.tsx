@@ -3,6 +3,7 @@ import Link from "next/link";
 import { isAdmin } from "@/lib/adminAuth";
 import { listTickets } from "@/lib/tickets";
 import { loginAction, logoutAction, updateTicketAction } from "./actions";
+import { TicketCheckbox, TicketSelection } from "./TicketSelection";
 
 export const metadata: Metadata = {
   title: "Ticket Dashboard",
@@ -55,7 +56,9 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
     );
   }
 
-  const filter = params.status ?? "all";
+  const views = [["all", "All"], ...statuses, ["trash", "Trash"]] as const;
+  const filter = views.find(([value]) => value === params.status)?.[0] ?? "all";
+  const inTrash = filter === "trash";
   let tickets: Awaited<ReturnType<typeof listTickets>>;
   let dbError = false;
   try {
@@ -77,11 +80,12 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
       </div>
 
       <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 32 }}>
-        {[["all", "All"], ...statuses].map(([v, label]) => (
+        {views.map(([v, label]) => (
           <Link
             key={v}
             href={v === "all" ? "/admin" : `/admin?status=${v}`}
             className="btn"
+            aria-current={filter === v ? "page" : undefined}
             style={{
               padding: "8px 14px",
               fontSize: 13,
@@ -94,7 +98,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
           </Link>
         ))}
         <span style={{ alignSelf: "center", fontSize: 13, color: "var(--n500)", marginLeft: 8 }}>
-          {counts.open} open in view
+          {inTrash ? `${tickets.length} in Trash` : `${counts.open} open in view`}
         </span>
       </div>
 
@@ -104,13 +108,15 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
         </p>
       )}
 
-      {!dbError && tickets.length === 0 && <p style={{ color: "var(--n400)" }}>No tickets here. Quiet is good.</p>}
+      {!dbError && tickets.length === 0 && <p style={{ color: "var(--n400)" }}>{inTrash ? "Trash is empty." : "No tickets here. Quiet is good."}</p>}
 
+      <TicketSelection key={JSON.stringify([filter, ...tickets.map((ticket) => ticket.id)])} ids={tickets.map((ticket) => ticket.id)} inTrash={inTrash}>
       <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
         {tickets.map((t) => (
           <div key={t.id} style={{ background: "var(--surface)", border: "1px solid var(--divider-soft)", borderLeft: `4px solid ${statusColors[t.status] ?? "var(--n500)"}`, padding: 24, display: "flex", flexDirection: "column", gap: 12 }}>
             <div style={{ display: "flex", justifyContent: "space-between", gap: 16, flexWrap: "wrap", alignItems: "baseline" }}>
               <div style={{ fontFamily: "var(--font-heading)", fontWeight: 800, fontSize: 18, display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+                <TicketCheckbox id={t.id} ticketNumber={t.ticket_number} />
                 {t.ticket_number}
                 <span
                   style={{
@@ -123,7 +129,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
                     color: "var(--ink)",
                   }}
                 >
-                  {statuses.find(([v]) => v === t.status)?.[1] ?? t.status}
+                  {t.blocked_as_spam ? "Spam · Sender blocked" : statuses.find(([v]) => v === t.status)?.[1] ?? t.status}
                 </span>
                 <span style={{ fontWeight: 400, fontSize: 14, color: "var(--n400)" }}>
                   {t.kind === "consultation" ? "Consultation request" : t.category || "Support"}
@@ -182,7 +188,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
                 })}
               </div>
             )}
-            <form key={`${t.status}-${t.notes ?? ""}`} action={updateTicketAction} style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "flex-end", borderTop: "1px solid var(--divider-soft)", paddingTop: 14 }}>
+            {!inTrash && <form key={`${t.status}-${t.notes ?? ""}`} action={updateTicketAction} style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "flex-end", borderTop: "1px solid var(--divider-soft)", paddingTop: 14 }}>
               <input type="hidden" name="id" value={t.id} />
               <div className="field" style={{ minWidth: 180 }}>
                 <label htmlFor={`status-${t.id}`}>Status</label>
@@ -201,10 +207,11 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
               <button className="btn btn-primary" style={{ padding: "10px 18px", fontSize: 14 }}>
                 Save
               </button>
-            </form>
+            </form>}
           </div>
         ))}
       </div>
+      </TicketSelection>
     </div>
   );
 }

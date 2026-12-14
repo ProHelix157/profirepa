@@ -30,38 +30,55 @@ export type Ticket = {
   message: string;
   status: "new" | "in_progress" | "waiting" | "done";
   notes: string | null;
+  trashed_at: string | null;
+  blocked_as_spam: boolean;
   created_at: string;
   updated_at: string;
 };
 
-export async function ensureSchema() {
+let schemaReady: Promise<unknown> | undefined;
+
+export function ensureSchema() {
+  schemaReady ??= initializeSchema().catch((error: unknown) => {
+    schemaReady = undefined;
+    throw error;
+  });
+  return schemaReady;
+}
+
+function initializeSchema() {
   const sql = getSql();
-  await sql`
-    CREATE TABLE IF NOT EXISTS tickets (
-      id SERIAL PRIMARY KEY,
-      ticket_number TEXT UNIQUE NOT NULL,
-      kind TEXT NOT NULL DEFAULT 'support',
-      name TEXT NOT NULL,
-      phone TEXT NOT NULL,
-      email TEXT,
-      category TEXT NOT NULL DEFAULT '',
-      urgency TEXT NOT NULL DEFAULT 'normal',
-      message TEXT NOT NULL,
-      status TEXT NOT NULL DEFAULT 'new',
-      notes TEXT,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-      updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
-    )
-  `;
-  await sql`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS address TEXT NOT NULL DEFAULT ''`;
-  // Split out 2026-09-16. `address` was one free-text box placeheld "Street, town, ZIP", so
-  // people typed just the street — ticket PFS-260916-2579 arrived as "526 Merceron street" with
-  // no town, which is not enough to send a tech to. Existing rows keep whatever they have in
-  // `address`; these are additive and default empty so nothing breaks.
-  await sql`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS city TEXT NOT NULL DEFAULT ''`;
-  await sql`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS state TEXT NOT NULL DEFAULT ''`;
-  await sql`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS zip TEXT NOT NULL DEFAULT ''`;
-  await sql`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS serial_number TEXT NOT NULL DEFAULT ''`;
-  await sql`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS security_key TEXT NOT NULL DEFAULT ''`;
-  await sql`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS attachments JSONB NOT NULL DEFAULT '[]'`;
+  // Serialize schema initialization across cold serverless instances.
+  return sql.transaction([
+    sql`SELECT pg_advisory_xact_lock(90413012)`,
+    sql`
+      CREATE TABLE IF NOT EXISTS tickets (
+        id SERIAL PRIMARY KEY,
+        ticket_number TEXT UNIQUE NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'support',
+        name TEXT NOT NULL,
+        phone TEXT NOT NULL,
+        email TEXT,
+        category TEXT NOT NULL DEFAULT '',
+        urgency TEXT NOT NULL DEFAULT 'normal',
+        message TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'new',
+        notes TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      )
+    `,
+    sql`
+      ALTER TABLE tickets
+        ADD COLUMN IF NOT EXISTS address TEXT NOT NULL DEFAULT '',
+        ADD COLUMN IF NOT EXISTS city TEXT NOT NULL DEFAULT '',
+        ADD COLUMN IF NOT EXISTS state TEXT NOT NULL DEFAULT '',
+        ADD COLUMN IF NOT EXISTS zip TEXT NOT NULL DEFAULT '',
+        ADD COLUMN IF NOT EXISTS serial_number TEXT NOT NULL DEFAULT '',
+        ADD COLUMN IF NOT EXISTS security_key TEXT NOT NULL DEFAULT '',
+        ADD COLUMN IF NOT EXISTS attachments JSONB NOT NULL DEFAULT '[]',
+        ADD COLUMN IF NOT EXISTS trashed_at TIMESTAMPTZ,
+        ADD COLUMN IF NOT EXISTS blocked_as_spam BOOLEAN NOT NULL DEFAULT false
+    `,
+  ]);
 }
